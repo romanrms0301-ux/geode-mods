@@ -2,6 +2,8 @@
 
 using namespace geode::prelude;
 
+#ifdef GEODE_IS_WINDOWS
+// Upstream Windows path, untouched.
 double get_refresh_rate() {
 	static const double refresh_rate = [] {
 		DEVMODEA device_mode;
@@ -24,6 +26,105 @@ double get_refresh_rate() {
 	}();
 	return refresh_rate;
 }
+#elif defined(GEODE_IS_ANDROID)
+// Android: read the real display refresh rate with JNI
+// (android.view.Display.getRefreshRate()). Every step is guarded:
+// on any failure (thread not attached to the JVM, missing class or
+// method, null object, JNI exception) we fall back to 60.0, which
+// keeps the mod fully usable. The mod's own "Override Visual FPS"
+// setting also lets the user set the rate by hand.
+#include <Geode/cocos/platform/android/jni/JniHelper.h>
+#include <jni.h>
+
+namespace {
+
+double query_android_refresh_rate() {
+	using namespace cocos2d;
+
+	// 1. org.cocos2dx.lib.Cocos2dxActivity.getContext() -> Landroid/content/Context;
+	JniMethodInfo contextInfo{};
+	if (!JniHelper::getStaticMethodInfo(contextInfo, "org/cocos2dx/lib/Cocos2dxActivity", "getContext", "()Landroid/content/Context;")) {
+		return 60.0;
+	}
+	jobject context = contextInfo.env->CallStaticObjectMethod(contextInfo.classID, contextInfo.methodID);
+	contextInfo.env->DeleteLocalRef(contextInfo.classID);
+	if (!context || contextInfo.env->ExceptionCheck()) {
+		if (context) contextInfo.env->DeleteLocalRef(context);
+		contextInfo.env->ExceptionClear();
+		return 60.0;
+	}
+
+	// 2. android.content.Context.getSystemService("window") -> WindowManager
+	JniMethodInfo serviceInfo{};
+	if (!JniHelper::getMethodInfo(serviceInfo, "android/content/Context", "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;")) {
+		contextInfo.env->DeleteLocalRef(context);
+		return 60.0;
+	}
+	jstring windowService = serviceInfo.env->NewStringUTF("window");
+	if (!windowService) {
+		serviceInfo.env->DeleteLocalRef(serviceInfo.classID);
+		serviceInfo.env->DeleteLocalRef(context);
+		return 60.0;
+	}
+	jobject windowManager = serviceInfo.env->CallObjectMethod(context, serviceInfo.methodID, windowService);
+	serviceInfo.env->DeleteLocalRef(windowService);
+	serviceInfo.env->DeleteLocalRef(serviceInfo.classID);
+	serviceInfo.env->DeleteLocalRef(context);
+	if (!windowManager || serviceInfo.env->ExceptionCheck()) {
+		if (windowManager) serviceInfo.env->DeleteLocalRef(windowManager);
+		serviceInfo.env->ExceptionClear();
+		return 60.0;
+	}
+
+	// 3. android.view.WindowManager.getDefaultDisplay() -> Display
+	JniMethodInfo displayInfo{};
+	if (!JniHelper::getMethodInfo(displayInfo, "android/view/WindowManager", "getDefaultDisplay", "()Landroid/view/Display;")) {
+		serviceInfo.env->DeleteLocalRef(windowManager);
+		return 60.0;
+	}
+	jobject display = displayInfo.env->CallObjectMethod(windowManager, displayInfo.methodID);
+	displayInfo.env->DeleteLocalRef(displayInfo.classID);
+	displayInfo.env->DeleteLocalRef(windowManager);
+	if (!display || displayInfo.env->ExceptionCheck()) {
+		if (display) displayInfo.env->DeleteLocalRef(display);
+		displayInfo.env->ExceptionClear();
+		return 60.0;
+	}
+
+	// 4. android.view.Display.getRefreshRate() -> float
+	JniMethodInfo rateInfo{};
+	if (!JniHelper::getMethodInfo(rateInfo, "android/view/Display", "getRefreshRate", "()F")) {
+		displayInfo.env->DeleteLocalRef(display);
+		return 60.0;
+	}
+	jfloat rate = rateInfo.env->CallFloatMethod(display, rateInfo.methodID);
+	rateInfo.env->DeleteLocalRef(rateInfo.classID);
+	rateInfo.env->DeleteLocalRef(display);
+	if (rateInfo.env->ExceptionCheck()) {
+		rateInfo.env->ExceptionClear();
+		return 60.0;
+	}
+	if (rate <= 0.f) {
+		return 60.0;
+	}
+	return static_cast<double>(rate);
+}
+
+} // namespace
+
+double get_refresh_rate() {
+	static const double refresh_rate = query_android_refresh_rate();
+	return refresh_rate;
+}
+#else
+// iOS (and any other platform): no native refresh-rate query in a
+// plain .cpp (UIScreen needs Objective-C++), so default to 60.0.
+// The mod's own "Override Visual FPS" setting lets the user set
+// another rate by hand (e.g. 120 on ProMotion displays).
+double get_refresh_rate() {
+	return 60.0;
+}
+#endif
 
 double g_delta_count = 0.0;
 bool g_enabled = true;
