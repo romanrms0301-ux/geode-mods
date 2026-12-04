@@ -16,9 +16,10 @@ add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 CPMAddPackage("gh:camila314/uibuilder#04d0075")
 add_subdirectory(nodes)
 
+add_subdirectory(draw-divide)
+
 if (WIN32)
 # 	# add_subdirectory(fast-format)
-	add_subdirectory(draw-divide)
 # 	add_subdirectory(jump-key)
 
 	add_subdirectory(max-window)
